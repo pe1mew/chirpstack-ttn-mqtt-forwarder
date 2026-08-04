@@ -1,0 +1,17 @@
+// Extracted from kersing/ttn-gateway-connector generated code
+// (github.com/TheThingsNetwork/ttn/api/protocol/protocol.proto).
+// The upstream file declares `oneof protocol { lorawan.Metadata lorawan = 1; }`;
+// a single-member oneof is wire-identical to an optional message field.
+syntax = "proto3";
+
+package protocol;
+
+import "lorawan.proto";
+
+message RxMetadata {
+  lorawan.Metadata lorawan = 1;
+}
+
+message TxConfiguration {
+  lorawan.TxConfiguration lorawan = 1;
+}

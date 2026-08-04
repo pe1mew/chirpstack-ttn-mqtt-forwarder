@@ -1,0 +1,27 @@
+// Extracted from kersing/ttn-gateway-connector generated code
+// (github.com/TheThingsNetwork/ttn/api/protocol/lorawan/lorawan.proto).
+// Subset: only messages/fields used by chirpstack-ttn-mqtt-forwarder.
+syntax = "proto3";
+
+package lorawan;
+
+enum Modulation {
+  LORA = 0;
+  FSK = 1;
+}
+
+message Metadata {
+  Modulation modulation = 11;
+  string data_rate = 12;   // e.g. "SF7BW125" (LoRa)
+  uint32 bit_rate = 13;    // FSK only, bits/s
+  string coding_rate = 14; // e.g. "4/5"
+  uint32 f_cnt = 15;       // raw 16-bit FCnt from the frame header
+}
+
+message TxConfiguration {
+  Modulation modulation = 11;
+  string data_rate = 12;
+  uint32 bit_rate = 13;
+  string coding_rate = 14;
+  uint32 f_cnt = 15;
+}

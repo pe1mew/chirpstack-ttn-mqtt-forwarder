@@ -1,0 +1,6 @@
+[submodule "packet_forwarder"]
+	path = packet_forwarder
+	url = https://github.com/pe1mew/packet_forwarder.git
+[submodule "chirpstack-mqtt-forwarder"]
+	path = chirpstack-mqtt-forwarder
+	url = https://github.com/chirpstack/chirpstack-mqtt-forwarder.git

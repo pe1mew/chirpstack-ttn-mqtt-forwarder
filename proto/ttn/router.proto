@@ -1,0 +1,22 @@
+// Extracted from kersing/ttn-gateway-connector generated code
+// (github.com/TheThingsNetwork/ttn/api/router/router.proto).
+// Fields `message = 2` (decoded LoRaWAN frame) and `trace = 21` are never
+// set by gateways and are omitted here.
+syntax = "proto3";
+
+package router;
+
+import "protocol.proto";
+import "gateway.proto";
+
+message UplinkMessage {
+  bytes payload = 1; // raw PHYPayload
+  protocol.RxMetadata protocol_metadata = 11;
+  gateway.RxMetadata gateway_metadata = 12;
+}
+
+message DownlinkMessage {
+  bytes payload = 1; // raw PHYPayload
+  protocol.TxConfiguration protocol_configuration = 11;
+  gateway.TxConfiguration gateway_configuration = 12;
+}

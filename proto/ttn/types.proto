@@ -1,0 +1,16 @@
+// Extracted from kersing/ttn-gateway-connector generated code
+// (github.com/TheThingsNetwork/gateway-connector-bridge/types/types.proto).
+// Field 2 is a gap in both messages upstream.
+syntax = "proto3";
+
+package types;
+
+message ConnectMessage {
+  string id = 1;
+  string key = 3;
+}
+
+message DisconnectMessage {
+  string id = 1;
+  string key = 3;
+}

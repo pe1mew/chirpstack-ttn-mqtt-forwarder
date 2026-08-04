@@ -1,0 +1,110 @@
+# chirpstack-ttn-mqtt-forwarder
+
+A forwarder that bridges **ChirpStack Concentratord** (ZeroMQ, protobuf
+`gw.*` messages) to the **TTN protobuf-over-MQTT gateway protocol**
+(`router.UplinkMessage` / `router.DownlinkMessage` / `gateway.Status`), as
+spoken by:
+
+- the The Things Stack **Gateway Server MQTT frontend**
+  (e.g. `eu1.cloud.thethings.network:1881`, TLS on `8881`), and
+- self-hosted `TheThingsNetwork/gateway-connector-bridge` instances.
+
+It is a drop-in replacement for gateways commissioned with the Kersing
+`mp_pkt_fwd` + `ttn-gateway-connector` stack, with the radio side served by
+ChirpStack Concentratord instead of a built-in HAL. See
+[design/design.md](design/design.md) for the full design.
+
+```
+SX130x ── ChirpStack Concentratord ── ZeroMQ (gw.*) ── chirpstack-ttn-mqtt-forwarder ── MQTT (router.*) ── TTN
+```
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `src/` | The forwarder (Rust) |
+| `proto/` | Vendored TTN v2 protocol schema (reference; Rust types are hand-written in `src/ttn/proto.rs`) |
+| `design/` | Design document |
+| `config/` | Default/container configuration |
+| `chirpstack-mqtt-forwarder/` | Submodule: donor implementation studied for the ZMQ side |
+| `packet_forwarder/` | Submodule: mp_pkt_fwd, protocol reference for the TTN side |
+
+## Configuration
+
+TOML; `-c` may be repeated (files are concatenated), `$ENV_VARS` are
+substituted before parsing. Print the annotated template with:
+
+```bash
+chirpstack-ttn-mqtt-forwarder configfile
+```
+
+Minimal example:
+
+```toml
+[backend]
+  enabled = "concentratord"
+  [backend.concentratord]
+    event_url = "ipc:///tmp/concentratord_event"
+    command_url = "ipc:///tmp/concentratord_command"
+
+[ttn]
+  server = "eu1.cloud.thethings.network:1881"
+  gateway_id = "my-gateway"
+  gateway_key = "NNSXS.…"
+```
+
+## Building
+
+Production builds happen in the Docker/balena build (Linux):
+
+```bash
+docker build -t chirpstack-ttn-mqtt-forwarder .
+```
+
+Local development on any platform (skips the ZeroMQ backend, which needs a
+Linux/C++ toolchain; mappers, protocol and config are fully covered):
+
+```bash
+cargo test --no-default-features
+```
+
+Features: `concentratord` (default; requires libzmq build via `zeromq-src`),
+`tls` (rustls; enabled in the Docker build).
+
+## Balena deployment
+
+Add as a service next to the concentratord service, with Concentratord
+binding its ZeroMQ APIs on TCP:
+
+```yaml
+services:
+  chirpstack-ttn-mqtt-forwarder:
+    build: ./chirpstack-ttn-mqtt-forwarder
+    restart: unless-stopped
+    depends_on:
+      - concentratord
+    environment:
+      - CONCENTRATORD_EVENT_URL=tcp://concentratord:3001
+      - CONCENTRATORD_COMMAND_URL=tcp://concentratord:3002
+      # Set TTN_GATEWAY_ID / TTN_GATEWAY_KEY as balena fleet/device variables.
+      - TTN_SERVER=eu1.cloud.thethings.network:1881
+```
+
+The forwarder retries the Concentratord connection until it is up, so
+container start order does not matter. Required environment variables when
+using the shipped [config/chirpstack-ttn-mqtt-forwarder.toml](config/chirpstack-ttn-mqtt-forwarder.toml):
+`CONCENTRATORD_EVENT_URL`, `CONCENTRATORD_COMMAND_URL`, `TTN_SERVER`,
+`TTN_GATEWAY_ID`, `TTN_GATEWAY_KEY` (plus optional `GATEWAY_DESCRIPTION`,
+`GATEWAY_CONTACT_EMAIL`).
+
+## Protocol notes
+
+- Uplinks are published per frame to `<gateway_id>/up`, status every
+  Concentratord stats interval to `<gateway_id>/status` (counters are
+  cumulative, per protocol), downlinks arrive on `<gateway_id>/down`.
+- `connect` / `disconnect` announce messages and the MQTT Last Will follow
+  the ttn-gateway-connector behaviour.
+- Downlink TX timing is timestamp-based: the TTN timestamp (concentrator µs
+  counter) is passed to Concentratord via the context bytes with zero delay.
+- The protocol has no downlink acknowledgement channel; Concentratord's
+  synchronous TxAck result is logged and reflected in the status counters.

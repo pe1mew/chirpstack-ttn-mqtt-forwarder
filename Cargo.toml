@@ -1,0 +1,44 @@
+[package]
+name = "chirpstack-ttn-mqtt-forwarder"
+description = "Forwarder bridging ChirpStack Concentratord (ZeroMQ) to the TTN protobuf MQTT gateway protocol"
+repository = "https://github.com/pe1mew/chirpstack-ttn-mqtt-forwarder"
+version = "0.1.0"
+authors = ["Remko Welling <remko@rfsee.nl>"]
+edition = "2021"
+license = "MIT"
+publish = false
+
+[features]
+default = ["concentratord"]
+concentratord = ["dep:zmq"]
+tls = ["rumqttc/use-rustls"]
+
+[dependencies]
+chirpstack_api = { version = "4.18", default-features = false }
+prost = "0.14"
+prost-types = "0.14"
+zmq = { version = "0.10", optional = true }
+lrwn_filters = { version = "4", features = ["serde"] }
+rumqttc = { version = "0.25", default-features = false }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "signal"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+humantime = "2"
+humantime-serde = "1.1"
+clap = { version = "4", default-features = false, features = ["std", "help", "usage", "derive"] }
+anyhow = "1"
+async-trait = "0.1"
+log = "0.4"
+simple_logger = { version = "5", features = ["timestamps"] }
+rand = "0.9"
+hex = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+syslog = "7"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

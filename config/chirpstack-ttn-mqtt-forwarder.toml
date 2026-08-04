@@ -1,0 +1,54 @@
+# Configuration for chirpstack-ttn-mqtt-forwarder.
+#
+# $VARIABLES are substituted from the process environment before parsing,
+# which maps directly onto balena fleet/device variables.
+
+[logging]
+  level = "info"
+  log_to_syslog = false
+
+[backend]
+  enabled = "concentratord"
+
+  [backend.filters]
+    forward_crc_ok = true
+    forward_crc_invalid = false
+    forward_crc_missing = false
+
+  [backend.concentratord]
+    # Within a single host/container use the ipc:// defaults; between
+    # containers point at the concentratord service over TCP, e.g.
+    # tcp://concentratord:3001 and tcp://concentratord:3002.
+    event_url = "$CONCENTRATORD_EVENT_URL"
+    command_url = "$CONCENTRATORD_COMMAND_URL"
+
+[ttn]
+  # The Things Stack Gateway Server MQTT frontend (protobuf MQTT),
+  # or a self-hosted gateway-connector-bridge.
+  server = "$TTN_SERVER"
+
+  # Gateway ID as registered with the network (MQTT username).
+  gateway_id = "$TTN_GATEWAY_ID"
+
+  # Gateway key / API key (MQTT password).
+  gateway_key = "$TTN_GATEWAY_KEY"
+
+  downlink_enabled = true
+  keep_alive_interval = "20s"
+  reconnect_interval_max = "5m"
+
+  # TLS: set to true and use port 8881 with The Things Stack. Requires the
+  # CA bundle path below (the container ships system CAs at
+  # /etc/ssl/certs/ca-certificates.crt).
+  tls_enabled = false
+  ca_cert = ""
+
+[gateway]
+  description = "$GATEWAY_DESCRIPTION"
+  platform = "chirpstack-ttn-mqtt-forwarder"
+  contact_email = "$GATEWAY_CONTACT_EMAIL"
+  frequency_plan = "EU_863_870"
+  # Static location, used when Concentratord does not provide one.
+  latitude = 0.0
+  longitude = 0.0
+  altitude = 0

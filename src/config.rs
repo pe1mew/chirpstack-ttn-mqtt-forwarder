@@ -1,0 +1,169 @@
+use std::time::Duration;
+use std::{env, fs};
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Configuration {
+    pub logging: Logging,
+    pub backend: Backend,
+    pub ttn: Ttn,
+    pub gateway: Gateway,
+}
+
+impl Configuration {
+    pub fn get(filenames: &[String]) -> Result<Configuration> {
+        let mut content = String::new();
+
+        for file_name in filenames {
+            content.push_str(&fs::read_to_string(file_name)?);
+        }
+
+        // Replace environment variables in config.
+        for (k, v) in env::vars() {
+            content = content.replace(&format!("${}", k), &v);
+        }
+
+        let config: Configuration = toml::from_str(&content)?;
+        Ok(config)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct Logging {
+    pub level: String,
+    pub log_to_syslog: bool,
+}
+
+impl Default for Logging {
+    fn default() -> Self {
+        Logging {
+            level: "info".to_string(),
+            log_to_syslog: false,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct Backend {
+    pub enabled: String,
+    pub filters: Filters,
+    pub concentratord: Concentratord,
+}
+
+impl Default for Backend {
+    fn default() -> Self {
+        Backend {
+            enabled: "concentratord".to_string(),
+            filters: Filters::default(),
+            concentratord: Concentratord::default(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct Filters {
+    pub forward_crc_ok: bool,
+    pub forward_crc_invalid: bool,
+    pub forward_crc_missing: bool,
+    pub lorawan_only: bool,
+    pub dev_addr_prefixes: Vec<lrwn_filters::DevAddrPrefix>,
+    pub join_eui_prefixes: Vec<lrwn_filters::EuiPrefix>,
+}
+
+impl Default for Filters {
+    fn default() -> Self {
+        Filters {
+            forward_crc_ok: true,
+            forward_crc_invalid: false,
+            forward_crc_missing: false,
+            lorawan_only: false,
+            dev_addr_prefixes: vec![],
+            join_eui_prefixes: vec![],
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct Concentratord {
+    pub event_url: String,
+    pub command_url: String,
+}
+
+impl Default for Concentratord {
+    fn default() -> Self {
+        Concentratord {
+            event_url: "ipc:///tmp/concentratord_event".into(),
+            command_url: "ipc:///tmp/concentratord_command".into(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ttn {
+    /// MQTT endpoint as host:port, e.g. "eu1.cloud.thethings.network:1881".
+    pub server: String,
+    /// Gateway ID string as registered with the network (MQTT username).
+    pub gateway_id: String,
+    /// Gateway key / API key (MQTT password).
+    pub gateway_key: String,
+    /// Subscribe to and process downlinks.
+    pub downlink_enabled: bool,
+    #[serde(with = "humantime_serde")]
+    pub keep_alive_interval: Duration,
+    #[serde(with = "humantime_serde")]
+    pub reconnect_interval_max: Duration,
+    /// Enable TLS (requires the "tls" build feature; use port 8881).
+    pub tls_enabled: bool,
+    /// Optional CA certificate path (PEM). Empty = system trust store.
+    pub ca_cert: String,
+}
+
+impl Default for Ttn {
+    fn default() -> Self {
+        Ttn {
+            server: "eu1.cloud.thethings.network:1881".into(),
+            gateway_id: "".into(),
+            gateway_key: "".into(),
+            downlink_enabled: true,
+            keep_alive_interval: Duration::from_secs(20),
+            reconnect_interval_max: Duration::from_secs(300),
+            tls_enabled: false,
+            ca_cert: "".into(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Gateway {
+    pub description: String,
+    pub platform: String,
+    pub contact_email: String,
+    pub frequency_plan: String,
+    /// Static location, used when Concentratord provides none.
+    pub latitude: f64,
+    pub longitude: f64,
+    pub altitude: i32,
+}
+
+impl Default for Gateway {
+    fn default() -> Self {
+        Gateway {
+            description: "".into(),
+            platform: "chirpstack-ttn-mqtt-forwarder".into(),
+            contact_email: "".into(),
+            frequency_plan: "".into(),
+            latitude: 0.0,
+            longitude: 0.0,
+            altitude: 0,
+        }
+    }
+}

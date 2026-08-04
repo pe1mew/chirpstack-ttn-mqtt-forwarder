@@ -1,0 +1,78 @@
+// Extracted from kersing/ttn-gateway-connector generated code
+// (github.com/TheThingsNetwork/ttn/api/gateway/gateway.proto).
+// NOTE: this schema revision has `GPSMetadata gps` (RxMetadata field 41,
+// Status field 21). Later upstream revisions renamed field 21 to
+// `LocationMetadata location`, which is wire-incompatible — do not "update"
+// this file from upstream master.
+syntax = "proto3";
+
+package gateway;
+
+message GPSMetadata {
+  int64 time = 1; // unix nanoseconds
+  float latitude = 2;
+  float longitude = 3;
+  int32 altitude = 4; // meters
+}
+
+message RxMetadata {
+  string gateway_id = 1;
+  bool gateway_trusted = 2;
+  uint32 timestamp = 11; // concentrator microsecond counter
+  int64 time = 12;       // unix nanoseconds
+  bytes encrypted_time = 13;
+  uint32 rf_chain = 21;
+  uint32 channel = 22;
+  // repeated Antenna antennas = 30; (not used by this forwarder)
+  uint64 frequency = 31; // Hz
+  float rssi = 32;       // dBm
+  float snr = 33;        // dB
+  GPSMetadata gps = 41;
+}
+
+message TxConfiguration {
+  uint32 timestamp = 11; // concentrator microsecond counter for TX
+  uint32 rf_chain = 21;
+  uint64 frequency = 22; // Hz
+  int32 power = 23;      // dBm
+  bool polarization_inversion = 31;
+  uint32 frequency_deviation = 32; // FSK only, Hz
+}
+
+message Status {
+  message OSMetrics {
+    float load_1 = 1;
+    float load_5 = 2;
+    float load_15 = 3;
+    float cpu_percentage = 11;
+    float memory_percentage = 21;
+    float temperature = 31;
+  }
+
+  uint32 timestamp = 1; // concentrator time, microseconds
+  int64 time = 2;       // unix nanoseconds
+  bool gateway_trusted = 3;
+  int64 boot_time = 4;
+  repeated string ip = 11;
+  string platform = 12;
+  string contact_email = 13;
+  string description = 14;
+  string frequency_plan = 15;
+  string bridge = 16;
+  string router = 17;
+  uint32 fpga = 18;
+  uint32 dsp = 19;
+  string hal = 20;
+  GPSMetadata gps = 21;
+  uint32 rtt = 31; // ms
+  uint32 rx_in = 41; // cumulative totals
+  uint32 rx_ok = 42;
+  uint32 tx_in = 43;
+  uint32 tx_ok = 44;
+  uint32 lm_ok = 45;
+  uint32 lm_st = 46;
+  uint32 lm_nw = 47;
+  uint32 l_pps = 48;
+  OSMetrics os = 51;
+  repeated string messages = 52;
+}
