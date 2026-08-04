@@ -129,3 +129,48 @@ using the shipped [config/chirpstack-ttn-mqtt-forwarder.toml](config/chirpstack-
   counter) is passed to Concentratord via the context bytes with zero delay.
 - The protocol has no downlink acknowledgement channel; Concentratord's
   synchronous TxAck result is logged and reflected in the status counters.
+
+## Contributing
+
+See [contributing.md](contributing.md) and the
+[Code of Conduct](code_of_conduct.md). Notable changes are tracked in
+[changelog.md](changelog.md).
+
+## Acknowledgements
+
+- **Orne Brocaar** for ChirpStack: Concentratord, the `chirpstack_api`
+  protobuf definitions, and chirpstack-mqtt-forwarder, whose concentratord
+  backend this project's ZMQ side is adapted from.
+- **Jac Kersing** for the multi-protocol packet forwarder (`mp_pkt_fwd`) and
+  `ttn-gateway-connector` — the reference implementation and the pinned
+  source of the wire schema.
+- **JP Meijers** for `ttn-resin-gateway-rpi`, the original
+  environment-variable-driven balena TTN gateway this lineage descends from.
+- **The Things Network / The Things Industries** for the gateway-connector
+  protocol and for keeping its MQTT frontend available in The Things Stack.
+
+## About this project: AI-assisted development
+
+This project was made exclusively with the help of **Claude** (Anthropic),
+under my supervision. The goal is to practice and experiment with
+programming, leveraging AI tools such as Claude, and to learn to work with
+these tools. Please note that, while AI assistance has accelerated
+development, I cannot guarantee the originality or accuracy of all code
+segments, as the sources used by large language models are not always
+transparent or verifiable. The results and information presented here have
+not been exhaustively validated. As such, I advise caution: **do not rely on
+this code or its output for critical applications without independent
+verification.** The disclaimer below applies in full.
+
+## Disclaimer
+
+This project is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE.
+
+## License
+
+The code in this repository is MIT licensed — see [LICENSE](LICENSE). The
+reference submodules and the origins of the derived parts (donor backend,
+wire schema) keep their own licenses — see [license.md](license.md) for the
+complete overview.
