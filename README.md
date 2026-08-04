@@ -47,10 +47,31 @@ Minimal example:
     event_url = "ipc:///tmp/concentratord_event"
     command_url = "ipc:///tmp/concentratord_command"
 
-[ttn]
+[[ttn]]
   server = "eu1.cloud.thethings.network:1881"
   gateway_id = "my-gateway"
   gateway_key = "NNSXS.…"
+```
+
+`[[ttn]]` is an array of tables: repeat the block to serve multiple upstreams
+from one radio. Every connection receives all uplinks and stats; each
+connection's downlinks go through the shared concentratord JIT queue first
+come, first served (the same semantics as multi-server Semtech UDP). An
+optional `name` per connection labels its log lines.
+
+```toml
+[[ttn]]
+  name = "ttn-eu1"
+  server = "eu1.cloud.thethings.network:1881"
+  gateway_id = "my-gateway"
+  gateway_key = "NNSXS.…"
+
+[[ttn]]
+  name = "private-bridge"
+  server = "bridge.example.org:1883"
+  gateway_id = "my-gateway"
+  gateway_key = "secret"
+  downlink_enabled = false
 ```
 
 ## Building

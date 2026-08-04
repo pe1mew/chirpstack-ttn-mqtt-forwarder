@@ -1,7 +1,7 @@
-use crate::config::Configuration;
+use crate::config::{Configuration, Ttn};
 
 pub fn run(conf: &Configuration) {
-    println!(
+    print!(
         r#"# Logging settings.
 [logging]
 
@@ -31,7 +31,7 @@ pub fn run(conf: &Configuration) {
   #   * concentratord
   enabled = "{backend_enabled}"
 
-  # Frame filters.
+  # Frame filters (global, applied before fan-out to the connections).
   [backend.filters]
 
     # Forward frames with valid CRC.
@@ -58,9 +58,35 @@ pub fn run(conf: &Configuration) {
     # Command API URL (ZeroMQ REQ).
     command_url = "{concentratord_command_url}"
 
+"#,
+        logging_level = conf.logging.level,
+        logging_log_to_syslog = conf.logging.log_to_syslog,
+        backend_enabled = conf.backend.enabled,
+        filters_crc_ok = conf.backend.filters.forward_crc_ok,
+        filters_crc_invalid = conf.backend.filters.forward_crc_invalid,
+        filters_crc_missing = conf.backend.filters.forward_crc_missing,
+        concentratord_event_url = conf.backend.concentratord.event_url,
+        concentratord_command_url = conf.backend.concentratord.command_url,
+    );
 
-# TTN protobuf MQTT connection (network side).
-[ttn]
+    // One [[ttn]] block per configured connection; a single template block
+    // when none are configured yet.
+    let default_ttn = vec![Ttn::default()];
+    let connections: &[Ttn] = if conf.ttn.is_empty() {
+        &default_ttn
+    } else {
+        &conf.ttn
+    };
+
+    for c in connections {
+        print!(
+            r#"# TTN protobuf MQTT connection (network side). This block may be repeated
+# to serve multiple upstreams; every connection receives all uplinks, and
+# downlinks share the concentratord JIT queue first come, first served.
+[[ttn]]
+
+  # Optional label used in log lines; defaults to the gateway ID.
+  name = "{ttn_name}"
 
   # MQTT endpoint as host:port.
   #
@@ -90,8 +116,21 @@ pub fn run(conf: &Configuration) {
   # CA certificate (PEM), required when tls_enabled is set.
   ca_cert = "{ttn_ca_cert}"
 
+"#,
+            ttn_name = c.name,
+            ttn_server = c.server,
+            ttn_gateway_id = c.gateway_id,
+            ttn_gateway_key = c.gateway_key,
+            ttn_downlink_enabled = c.downlink_enabled,
+            ttn_keep_alive = humantime::format_duration(c.keep_alive_interval),
+            ttn_reconnect_max = humantime::format_duration(c.reconnect_interval_max),
+            ttn_tls_enabled = c.tls_enabled,
+            ttn_ca_cert = c.ca_cert,
+        );
+    }
 
-# Gateway metadata, reported in the status message.
+    println!(
+        r#"# Gateway metadata, reported in the status message (all connections).
 [gateway]
 
   # Human-readable description.
@@ -111,22 +150,6 @@ pub fn run(conf: &Configuration) {
   longitude = {gw_longitude}
   altitude = {gw_altitude}
 "#,
-        logging_level = conf.logging.level,
-        logging_log_to_syslog = conf.logging.log_to_syslog,
-        backend_enabled = conf.backend.enabled,
-        filters_crc_ok = conf.backend.filters.forward_crc_ok,
-        filters_crc_invalid = conf.backend.filters.forward_crc_invalid,
-        filters_crc_missing = conf.backend.filters.forward_crc_missing,
-        concentratord_event_url = conf.backend.concentratord.event_url,
-        concentratord_command_url = conf.backend.concentratord.command_url,
-        ttn_server = conf.ttn.server,
-        ttn_gateway_id = conf.ttn.gateway_id,
-        ttn_gateway_key = conf.ttn.gateway_key,
-        ttn_downlink_enabled = conf.ttn.downlink_enabled,
-        ttn_keep_alive = humantime::format_duration(conf.ttn.keep_alive_interval),
-        ttn_reconnect_max = humantime::format_duration(conf.ttn.reconnect_interval_max),
-        ttn_tls_enabled = conf.ttn.tls_enabled,
-        ttn_ca_cert = conf.ttn.ca_cert,
         gw_description = conf.gateway.description,
         gw_platform = conf.gateway.platform,
         gw_contact_email = conf.gateway.contact_email,

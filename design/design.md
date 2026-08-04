@@ -1,9 +1,20 @@
 # ChirpStack → TTN MQTT Forwarder — Design
 
 **Project:** `chirpstack-ttn-mqtt-forwarder`
-**Status:** Implemented (v0.1.0) — this document reflects the as-built design
+**Status:** Implemented (v0.2.0) — this document reflects the as-built design
 **Date:** 2026-08-04
 **Author:** Remko Welling / Claude
+
+**v0.2.0 addendum — native multi-connection.** `[ttn]` became an array of
+tables (`[[ttn]]`). One MQTT client (with its own handshake, LWT, status
+accumulator and reconnect state) is spawned per entry, all fed from the
+single concentratord ZMQ subscription through a fan-out task (bounded
+per-connection queues, `try_send` — a stalled connection drops events
+instead of blocking the others). Downlinks from every connection go through
+the shared command thread into the concentratord JIT queue, first come,
+first served — the same semantics as multi-server Semtech UDP. Filters
+remain global (`[backend.filters]`), matching mp_pkt_fwd; per-connection
+filters are a possible future extension.
 
 ---
 

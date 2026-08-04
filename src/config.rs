@@ -9,7 +9,11 @@ use serde::{Deserialize, Serialize};
 pub struct Configuration {
     pub logging: Logging,
     pub backend: Backend,
-    pub ttn: Ttn,
+    /// One or more upstream connections (`[[ttn]]` array of tables). Every
+    /// connection receives all uplinks and stats; downlinks from every
+    /// connection share the concentratord JIT queue (first come, first
+    /// served — same semantics as multi-server Semtech UDP).
+    pub ttn: Vec<Ttn>,
     pub gateway: Gateway,
 }
 
@@ -105,9 +109,11 @@ impl Default for Concentratord {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Ttn {
+    /// Optional label used in log lines; defaults to the gateway ID.
+    pub name: String,
     /// MQTT endpoint as host:port, e.g. "eu1.cloud.thethings.network:1881".
     pub server: String,
     /// Gateway ID string as registered with the network (MQTT username).
@@ -129,6 +135,7 @@ pub struct Ttn {
 impl Default for Ttn {
     fn default() -> Self {
         Ttn {
+            name: "".into(),
             server: "eu1.cloud.thethings.network:1881".into(),
             gateway_id: "".into(),
             gateway_key: "".into(),
@@ -165,5 +172,44 @@ impl Default for Gateway {
             longitude: 0.0,
             altitude: 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_multiple_ttn_connections() {
+        let conf: Configuration = toml::from_str(
+            r#"
+            [[ttn]]
+            server = "eu1.cloud.thethings.network:1881"
+            gateway_id = "gw-a"
+            gateway_key = "key-a"
+
+            [[ttn]]
+            name = "bridge"
+            server = "bridge.example.org:1883"
+            gateway_id = "gw-b"
+            gateway_key = "key-b"
+            downlink_enabled = false
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(conf.ttn.len(), 2);
+        assert_eq!(conf.ttn[0].gateway_id, "gw-a");
+        assert!(conf.ttn[0].downlink_enabled); // default
+        assert_eq!(conf.ttn[0].name, "");
+        assert_eq!(conf.ttn[1].name, "bridge");
+        assert_eq!(conf.ttn[1].server, "bridge.example.org:1883");
+        assert!(!conf.ttn[1].downlink_enabled);
+    }
+
+    #[test]
+    fn empty_config_has_no_connections() {
+        let conf: Configuration = toml::from_str("").unwrap();
+        assert!(conf.ttn.is_empty());
     }
 }

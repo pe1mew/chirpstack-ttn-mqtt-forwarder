@@ -22,7 +22,9 @@
     event_url = "$CONCENTRATORD_EVENT_URL"
     command_url = "$CONCENTRATORD_COMMAND_URL"
 
-[ttn]
+# This block may be repeated ([[ttn]] array) to serve multiple upstreams;
+# every connection receives all uplinks, downlinks share the JIT queue.
+[[ttn]]
   # The Things Stack Gateway Server MQTT frontend (protobuf MQTT),
   # or a self-hosted gateway-connector-bridge.
   server = "$TTN_SERVER"
