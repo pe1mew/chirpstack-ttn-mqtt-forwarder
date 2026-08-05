@@ -2,7 +2,7 @@
 name = "chirpstack-ttn-mqtt-forwarder"
 description = "Forwarder bridging ChirpStack Concentratord (ZeroMQ) to the TTN protobuf MQTT gateway protocol"
 repository = "https://github.com/pe1mew/chirpstack-ttn-mqtt-forwarder"
-version = "0.2.0"
+version = "0.2.1"
 authors = ["Remko Welling <remko@rfsee.nl>"]
 edition = "2021"
 license = "MIT"

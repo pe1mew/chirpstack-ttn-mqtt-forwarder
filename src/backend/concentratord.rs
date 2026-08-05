@@ -145,6 +145,14 @@ async fn get_gateway_id(cmd_tx: &std_mpsc::Sender<CommandRequest>) -> Result<Str
             resp.gateway_id
         ));
     }
+    // An all-zero ID means the backend (e.g. the chirpstack-gateway-mesh
+    // proxy) does not know its gateway ID yet: treat as not-yet-available so
+    // the caller's retry loop keeps polling instead of adopting it forever.
+    if resp.gateway_id == "0000000000000000" {
+        return Err(anyhow!(
+            "Gateway ID is all-zero (backend does not know its ID yet)"
+        ));
+    }
     Ok(resp.gateway_id)
 }
 
