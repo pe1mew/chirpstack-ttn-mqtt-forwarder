@@ -23,23 +23,88 @@ pub mod proto;
 pub mod status;
 pub mod uplink;
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 use chirpstack_api::gw;
 use log::{debug, error, info, warn};
 use prost::Message;
 use rumqttc::{AsyncClient, Event, LastWill, MqttOptions, Packet, QoS};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 
 use crate::backend::Backend;
 use crate::config::{self, Configuration};
 
-/// Per-connection event queue depth. When a connection cannot keep up
-/// (e.g. broker unreachable and the request queue backs up), events for
-/// that connection are dropped rather than stalling the other connections.
-const CONNECTION_QUEUE_SIZE: usize = 100;
+/// rumqttc request-channel capacity. Kept small on purpose: it is a dumb
+/// FIFO with no eviction, so during an outage only a handful of requests
+/// may go stale inside it — the real buffering happens upstream in
+/// [`EventQueue`], which evicts and age-filters.
+const MQTT_REQUEST_CHANNEL_SIZE: usize = 10;
+
+/// Per-connection event buffer tuned for a lossy backhaul:
+/// - a full buffer evicts the *oldest* event, so the newest data survives
+///   an outage (delivering hours-old uplinks after reconnect is useless);
+/// - stats events are coalesced — at most one (the latest) is ever queued,
+///   so periodic stats cannot crowd out uplinks;
+/// - each event carries its enqueue time, letting the consumer discard
+///   events that exceeded the configured maximum age while queued.
+struct EventQueue {
+    name: String,
+    capacity: usize,
+    inner: Mutex<VecDeque<(Instant, gw::Event)>>,
+    notify: Notify,
+}
+
+impl EventQueue {
+    fn new(name: String, capacity: usize) -> Self {
+        EventQueue {
+            name,
+            capacity: capacity.max(1),
+            inner: Mutex::new(VecDeque::new()),
+            notify: Notify::new(),
+        }
+    }
+
+    fn push(&self, event: gw::Event) {
+        let is_stats = matches!(event.event, Some(gw::event::Event::GatewayStats(_)));
+        {
+            let mut q = self.inner.lock().unwrap();
+            if is_stats {
+                if let Some(slot) = q
+                    .iter_mut()
+                    .find(|(_, e)| matches!(e.event, Some(gw::event::Event::GatewayStats(_))))
+                {
+                    *slot = (Instant::now(), event);
+                    drop(q);
+                    self.notify.notify_one();
+                    return;
+                }
+            }
+            if q.len() >= self.capacity {
+                q.pop_front();
+                warn!("[{}] Event queue full, dropped oldest event", self.name);
+            }
+            q.push_back((Instant::now(), event));
+        }
+        self.notify.notify_one();
+    }
+
+    async fn pop(&self) -> (Instant, gw::Event) {
+        loop {
+            if let Some(item) = self.inner.lock().unwrap().pop_front() {
+                return item;
+            }
+            self.notify.notified().await;
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.inner.lock().unwrap().len()
+    }
+}
 
 struct State {
     name: String,
@@ -47,6 +112,7 @@ struct State {
     gateway_key: String,
     downlink_enabled: bool,
     reconnect_interval_max: Duration,
+    event_max_age: Duration,
     backend: Arc<dyn Backend + Sync + Send>,
 }
 
@@ -59,16 +125,16 @@ pub async fn setup(
         bail!("at least one [[ttn]] connection must be configured");
     }
 
-    let mut connection_txs: Vec<(String, mpsc::Sender<gw::Event>)> = Vec::new();
+    let mut queues: Vec<Arc<EventQueue>> = Vec::new();
 
     for (i, c) in conf.ttn.iter().enumerate() {
         let name = connection_name(c, i);
-        let (tx, rx) = mpsc::channel(CONNECTION_QUEUE_SIZE);
-        setup_connection(c, name.clone(), backend.clone(), rx, conf.gateway.clone())?;
-        connection_txs.push((name, tx));
+        let queue = Arc::new(EventQueue::new(name, c.queue_size));
+        setup_connection(c, backend.clone(), queue.clone(), conf.gateway.clone())?;
+        queues.push(queue);
     }
 
-    tokio::spawn(fan_out(event_rx, connection_txs));
+    tokio::spawn(fan_out(event_rx, queues));
     Ok(())
 }
 
@@ -82,21 +148,13 @@ fn connection_name(c: &config::Ttn, index: usize) -> String {
     }
 }
 
-/// Clones every backend event to every connection queue. `try_send` keeps a
-/// stalled connection from blocking the others.
-async fn fan_out(
-    mut event_rx: mpsc::Receiver<gw::Event>,
-    connection_txs: Vec<(String, mpsc::Sender<gw::Event>)>,
-) {
+/// Clones every backend event to every connection queue. The queues never
+/// block (they evict internally), so a stalled connection cannot hold up
+/// the others.
+async fn fan_out(mut event_rx: mpsc::Receiver<gw::Event>, queues: Vec<Arc<EventQueue>>) {
     while let Some(event) = event_rx.recv().await {
-        for (name, tx) in &connection_txs {
-            match tx.try_send(event.clone()) {
-                Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    warn!("[{}] Event queue full, dropping event", name);
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => {}
-            }
+        for q in &queues {
+            q.push(event.clone());
         }
     }
     warn!("Event channel closed, terminating fan-out loop");
@@ -104,11 +162,11 @@ async fn fan_out(
 
 fn setup_connection(
     c: &config::Ttn,
-    name: String,
     backend: Arc<dyn Backend + Sync + Send>,
-    event_rx: mpsc::Receiver<gw::Event>,
+    queue: Arc<EventQueue>,
     gw_conf: config::Gateway,
 ) -> Result<()> {
+    let name = queue.name.clone();
     if c.gateway_id.is_empty() {
         bail!("[{}] ttn.gateway_id must be configured", name);
     }
@@ -126,6 +184,9 @@ fn setup_connection(
     opts.set_credentials(&c.gateway_id, &c.gateway_key);
     opts.set_keep_alive(c.keep_alive_interval);
     opts.set_max_packet_size(256 * 1024, 256 * 1024);
+    // Space out the retransmission burst of pending QoS 1 publishes after a
+    // reconnect — a recovering constrained link (e.g. 4G) chokes on a burst.
+    opts.set_pending_throttle(Duration::from_millis(20));
 
     let will = proto::types::DisconnectMessage {
         id: c.gateway_id.clone(),
@@ -142,7 +203,7 @@ fn setup_connection(
         setup_tls(&mut opts, c)?;
     }
 
-    let (client, eventloop) = AsyncClient::new(opts, 100);
+    let (client, eventloop) = AsyncClient::new(opts, MQTT_REQUEST_CHANNEL_SIZE);
 
     let state = Arc::new(State {
         name,
@@ -150,10 +211,11 @@ fn setup_connection(
         gateway_key: c.gateway_key.clone(),
         downlink_enabled: c.downlink_enabled,
         reconnect_interval_max: c.reconnect_interval_max,
+        event_max_age: c.event_max_age,
         backend,
     });
 
-    tokio::spawn(publish_loop(client.clone(), event_rx, state.clone(), gw_conf));
+    tokio::spawn(publish_loop(client.clone(), queue, state.clone(), gw_conf));
     tokio::spawn(mqtt_loop(client, eventloop, state));
 
     Ok(())
@@ -201,9 +263,11 @@ fn parse_server(server: &str) -> Result<(String, u16)> {
 }
 
 /// Consumes this connection's events and publishes uplinks + status.
+/// Events that spent longer than `event_max_age` in the queue (backhaul
+/// outage) are discarded so recovery spends the link on fresh data only.
 async fn publish_loop(
     client: AsyncClient,
-    mut event_rx: mpsc::Receiver<gw::Event>,
+    queue: Arc<EventQueue>,
     state: Arc<State>,
     gw_conf: config::Gateway,
 ) {
@@ -211,7 +275,17 @@ async fn publish_loop(
     let topic_up = format!("{}/up", state.gateway_id);
     let topic_status = format!("{}/status", state.gateway_id);
 
-    while let Some(event) = event_rx.recv().await {
+    loop {
+        let (queued_at, event) = queue.pop().await;
+        if !state.event_max_age.is_zero() && queued_at.elapsed() > state.event_max_age {
+            debug!(
+                "[{}] Discarding stale event, queued: {:?} ago, max age: {:?}",
+                state.name,
+                queued_at.elapsed(),
+                state.event_max_age
+            );
+            continue;
+        }
         match event.event {
             Some(gw::event::Event::UplinkFrame(v)) => match uplink::uplink_frame_to_ttn(&v) {
                 Ok(msg) => {
@@ -244,8 +318,6 @@ async fn publish_loop(
             _ => {}
         }
     }
-
-    warn!("[{}] Event channel closed, terminating publish loop", state.name);
 }
 
 /// Drives one connection's MQTT event loop: connection handshake, downlink
@@ -264,22 +336,40 @@ async fn mqtt_loop(client: AsyncClient, mut eventloop: rumqttc::EventLoop, state
                 info!("[{}] Connected to TTN MQTT server", state.name);
                 reconnect_interval = Duration::from_secs(1);
 
-                if state.downlink_enabled {
-                    if let Err(e) = client.subscribe(&topic_down, QoS::AtLeastOnce).await {
-                        error!("[{}] Subscribing to downlink topic error: {}", state.name, e);
+                // The handshake runs in its own task: awaiting client
+                // requests from this task would deadlock when the request
+                // channel is full after an outage — this event loop is the
+                // only thing that drains it.
+                let handshake_client = client.clone();
+                let handshake_state = state.clone();
+                let handshake_topic = topic_down.clone();
+                tokio::spawn(async move {
+                    if handshake_state.downlink_enabled {
+                        if let Err(e) = handshake_client
+                            .subscribe(&handshake_topic, QoS::AtLeastOnce)
+                            .await
+                        {
+                            error!(
+                                "[{}] Subscribing to downlink topic error: {}",
+                                handshake_state.name, e
+                            );
+                        }
                     }
-                }
 
-                let connect_msg = proto::types::ConnectMessage {
-                    id: state.gateway_id.clone(),
-                    key: state.gateway_key.clone(),
-                };
-                if let Err(e) = client
-                    .publish("connect", QoS::AtLeastOnce, false, connect_msg.encode_to_vec())
-                    .await
-                {
-                    error!("[{}] Publishing connect message error: {}", state.name, e);
-                }
+                    let connect_msg = proto::types::ConnectMessage {
+                        id: handshake_state.gateway_id.clone(),
+                        key: handshake_state.gateway_key.clone(),
+                    };
+                    if let Err(e) = handshake_client
+                        .publish("connect", QoS::AtLeastOnce, false, connect_msg.encode_to_vec())
+                        .await
+                    {
+                        error!(
+                            "[{}] Publishing connect message error: {}",
+                            handshake_state.name, e
+                        );
+                    }
+                });
             }
             Ok(Event::Incoming(Packet::Publish(p))) => {
                 if p.topic == topic_down {
@@ -393,31 +483,79 @@ mod tests {
         assert_eq!(connection_name(&c, 2), "primary");
     }
 
+    fn uplink_event(id: u32) -> gw::Event {
+        gw::Event {
+            event: Some(gw::event::Event::UplinkFrame(gw::UplinkFrame {
+                rx_info: Some(gw::UplinkRxInfo {
+                    uplink_id: id,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })),
+        }
+    }
+
+    fn stats_event() -> gw::Event {
+        gw::Event {
+            event: Some(gw::event::Event::GatewayStats(Default::default())),
+        }
+    }
+
+    fn uplink_id(event: &gw::Event) -> Option<u32> {
+        match &event.event {
+            Some(gw::event::Event::UplinkFrame(v)) => {
+                Some(v.rx_info.as_ref().map(|r| r.uplink_id).unwrap_or_default())
+            }
+            _ => None,
+        }
+    }
+
     #[tokio::test]
-    async fn fan_out_clones_to_all_and_drops_when_full() {
+    async fn fan_out_clones_to_all_queues() {
         let (event_tx, event_rx) = mpsc::channel(10);
-        let (tx_a, mut rx_a) = mpsc::channel(10);
-        // Connection B has a full queue of size 1 and no consumer.
-        let (tx_b, _rx_b_keepalive) = {
-            let (tx, rx) = mpsc::channel(1);
-            tx.try_send(gw::Event::default()).unwrap(); // fill it
-            (tx, rx)
-        };
+        let q_a = Arc::new(EventQueue::new("a".into(), 10));
+        let q_b = Arc::new(EventQueue::new("b".into(), 10));
 
-        tokio::spawn(fan_out(
-            event_rx,
-            vec![("a".to_string(), tx_a), ("b".to_string(), tx_b)],
-        ));
+        tokio::spawn(fan_out(event_rx, vec![q_a.clone(), q_b.clone()]));
 
-        for _ in 0..3 {
-            event_tx.send(gw::Event::default()).await.unwrap();
+        for i in 0..3 {
+            event_tx.send(uplink_event(i)).await.unwrap();
         }
         drop(event_tx);
 
-        // A receives all three events even though B is stuck.
-        for _ in 0..3 {
-            assert!(rx_a.recv().await.is_some());
+        for i in 0..3 {
+            assert_eq!(uplink_id(&q_a.pop().await.1), Some(i));
+            assert_eq!(uplink_id(&q_b.pop().await.1), Some(i));
         }
-        assert!(rx_a.recv().await.is_none()); // fan-out terminated
+        assert_eq!(q_a.len(), 0);
+        assert_eq!(q_b.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn queue_evicts_oldest_when_full() {
+        let q = EventQueue::new("t".into(), 2);
+        q.push(uplink_event(1));
+        q.push(uplink_event(2));
+        q.push(uplink_event(3)); // evicts uplink 1
+
+        assert_eq!(uplink_id(&q.pop().await.1), Some(2));
+        assert_eq!(uplink_id(&q.pop().await.1), Some(3));
+        assert_eq!(q.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn queue_coalesces_stats() {
+        let q = EventQueue::new("t".into(), 10);
+        q.push(stats_event());
+        q.push(uplink_event(1));
+        q.push(stats_event()); // replaces the queued stats in place
+
+        assert_eq!(q.len(), 2);
+        let first = q.pop().await.1;
+        assert!(matches!(
+            first.event,
+            Some(gw::event::Event::GatewayStats(_))
+        ));
+        assert_eq!(uplink_id(&q.pop().await.1), Some(1));
     }
 }
