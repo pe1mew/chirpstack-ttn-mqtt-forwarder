@@ -130,6 +130,15 @@ pub struct Ttn {
     pub tls_enabled: bool,
     /// Optional CA certificate path (PEM). Empty = system trust store.
     pub ca_cert: String,
+    /// Per-connection event buffer depth. When the connection is stalled
+    /// (e.g. backhaul outage) and the buffer is full, the oldest event is
+    /// evicted so the newest data survives the outage.
+    pub queue_size: usize,
+    /// Buffered events older than this are discarded at publish time
+    /// instead of being sent — after an outage, stale uplinks are useless
+    /// to the network and only delay recovery. 0 disables the age check.
+    #[serde(with = "humantime_serde")]
+    pub event_max_age: Duration,
 }
 
 impl Default for Ttn {
@@ -144,6 +153,8 @@ impl Default for Ttn {
             reconnect_interval_max: Duration::from_secs(300),
             tls_enabled: false,
             ca_cert: "".into(),
+            queue_size: 100,
+            event_max_age: Duration::from_secs(300),
         }
     }
 }
