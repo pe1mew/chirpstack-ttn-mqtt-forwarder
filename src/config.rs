@@ -139,6 +139,16 @@ pub struct Ttn {
     /// to the network and only delay recovery. 0 disables the age check.
     #[serde(with = "humantime_serde")]
     pub event_max_age: Duration,
+    /// Liveness watchdog: if nothing is received from the server for this
+    /// long while the connection also reports no errors (a half-open
+    /// connection, e.g. after a carrier-NAT state loss on 4G, looks exactly
+    /// like that: silent and error-free), force a reconnect; if that brings
+    /// no life either, exit the process so the supervisor restarts it.
+    /// During a real outage the reconnect loop produces errors, which count
+    /// as liveness — the watchdog does not fire and the in-process event
+    /// queue survives. 0 disables the watchdog.
+    #[serde(with = "humantime_serde")]
+    pub liveness_timeout: Duration,
 }
 
 impl Default for Ttn {
@@ -155,6 +165,7 @@ impl Default for Ttn {
             ca_cert: "".into(),
             queue_size: 100,
             event_max_age: Duration::from_secs(300),
+            liveness_timeout: Duration::from_secs(300),
         }
     }
 }

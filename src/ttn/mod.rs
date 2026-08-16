@@ -113,7 +113,47 @@ struct State {
     downlink_enabled: bool,
     reconnect_interval_max: Duration,
     event_max_age: Duration,
+    liveness_timeout: Duration,
     backend: Arc<dyn Backend + Sync + Send>,
+}
+
+/// Liveness bookkeeping for one connection, shared between the MQTT event
+/// loop and its watchdog. A connection can wedge in a state where the
+/// process looks healthy but the session is dead — a half-open TCP
+/// connection (e.g. carrier-NAT state loss on a 4G backhaul) produces no
+/// inbound traffic and **no errors either**, so neither the keep-alive nor
+/// the reconnect path ever runs. The watchdog detects that silent-and-
+/// error-free combination; anything else (inbound traffic, or an active
+/// error/backoff loop during a real outage) counts as alive.
+struct ConnHealth {
+    last_incoming: Mutex<Instant>,
+    last_error: Mutex<Instant>,
+}
+
+impl ConnHealth {
+    fn new() -> Self {
+        ConnHealth {
+            last_incoming: Mutex::new(Instant::now()),
+            last_error: Mutex::new(Instant::now()),
+        }
+    }
+
+    fn touch_incoming(&self) {
+        *self.last_incoming.lock().unwrap() = Instant::now();
+    }
+
+    fn touch_error(&self) {
+        *self.last_error.lock().unwrap() = Instant::now();
+    }
+}
+
+/// True when a connection has shown no sign of life in either direction:
+/// nothing received from the server AND no connection errors, both for
+/// longer than the timeout. During a real outage the reconnect loop keeps
+/// producing errors, so this stays false and the backoff loop (with its
+/// event queue) is left to do its job.
+fn is_wedged(silent_for: Duration, error_free_for: Duration, timeout: Duration) -> bool {
+    silent_for > timeout && error_free_for > timeout
 }
 
 pub async fn setup(
@@ -212,13 +252,61 @@ fn setup_connection(
         downlink_enabled: c.downlink_enabled,
         reconnect_interval_max: c.reconnect_interval_max,
         event_max_age: c.event_max_age,
+        liveness_timeout: c.liveness_timeout,
         backend,
     });
 
+    let health = Arc::new(ConnHealth::new());
+
     tokio::spawn(publish_loop(client.clone(), queue, state.clone(), gw_conf));
-    tokio::spawn(mqtt_loop(client, eventloop, state));
+    if !state.liveness_timeout.is_zero() {
+        tokio::spawn(watchdog(client.clone(), health.clone(), state.clone()));
+    }
+    tokio::spawn(mqtt_loop(client, eventloop, state, health));
 
     Ok(())
+}
+
+/// Watches one connection for the wedged state (see [`ConnHealth`]) and
+/// escalates in two steps: first a forced disconnect, which kicks the
+/// client into its normal reconnect path; if even that produces no life
+/// (no error, nothing received), the event loop itself is stuck or dead —
+/// exit the process and let the supervisor restart the service, which is
+/// the one remedy that always works.
+async fn watchdog(client: AsyncClient, health: Arc<ConnHealth>, state: Arc<State>) {
+    let timeout = state.liveness_timeout;
+    let tick = std::cmp::max(std::cmp::min(timeout / 4, Duration::from_secs(30)), Duration::from_secs(5));
+    let mut interval = tokio::time::interval(tick);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut kicked = false;
+
+    loop {
+        interval.tick().await;
+        let silent_for = health.last_incoming.lock().unwrap().elapsed();
+        let error_free_for = health.last_error.lock().unwrap().elapsed();
+
+        if !is_wedged(silent_for, error_free_for, timeout) {
+            kicked = false;
+            continue;
+        }
+
+        if !kicked {
+            kicked = true;
+            warn!(
+                "[{}] Liveness: nothing received for {:?} and no connection errors either — half-open connection suspected, forcing a reconnect",
+                state.name, silent_for
+            );
+            // Non-blocking on purpose: if even the request channel is
+            // wedged solid, the escalation below handles it.
+            let _ = client.try_disconnect();
+        } else {
+            error!(
+                "[{}] Liveness: still nothing received ({:?}) after the forced reconnect — exiting so the supervisor restarts the service",
+                state.name, silent_for
+            );
+            std::process::exit(1);
+        }
+    }
 }
 
 #[cfg(feature = "tls")]
@@ -321,13 +409,25 @@ async fn publish_loop(
 }
 
 /// Drives one connection's MQTT event loop: connection handshake, downlink
-/// dispatch, reconnect with exponential backoff.
-async fn mqtt_loop(client: AsyncClient, mut eventloop: rumqttc::EventLoop, state: Arc<State>) {
+/// dispatch, reconnect with exponential backoff. Reports inbound traffic
+/// and errors to [`ConnHealth`] for the liveness watchdog.
+async fn mqtt_loop(
+    client: AsyncClient,
+    mut eventloop: rumqttc::EventLoop,
+    state: Arc<State>,
+    health: Arc<ConnHealth>,
+) {
     let topic_down = format!("{}/down", state.gateway_id);
     let mut reconnect_interval = Duration::from_secs(1);
 
     loop {
-        match eventloop.poll().await {
+        let polled = eventloop.poll().await;
+        match &polled {
+            Ok(Event::Incoming(_)) => health.touch_incoming(),
+            Err(_) => health.touch_error(),
+            _ => {}
+        }
+        match polled {
             Ok(Event::Incoming(Packet::ConnAck(ack))) => {
                 if ack.code != rumqttc::ConnectReturnCode::Success {
                     error!("[{}] MQTT connection refused, code: {:?}", state.name, ack.code);
@@ -508,6 +608,19 @@ mod tests {
             }
             _ => None,
         }
+    }
+
+    #[test]
+    fn wedge_detection() {
+        let t = Duration::from_secs(300);
+        // healthy: recent inbound traffic
+        assert!(!is_wedged(Duration::from_secs(10), Duration::from_secs(900), t));
+        // real outage: no inbound, but the reconnect loop errors actively
+        assert!(!is_wedged(Duration::from_secs(900), Duration::from_secs(5), t));
+        // wedged: silent AND error-free — half-open connection
+        assert!(is_wedged(Duration::from_secs(900), Duration::from_secs(900), t));
+        // boundary: not wedged until both exceed the timeout
+        assert!(!is_wedged(Duration::from_secs(299), Duration::from_secs(900), t));
     }
 
     #[tokio::test]

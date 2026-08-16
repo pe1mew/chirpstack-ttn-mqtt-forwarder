@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ---
 
+## [0.3.1] — 2026-08-14
+
+**Added**
+- Per-connection **liveness watchdog** (`liveness_timeout`, default `5m`,
+  `0s` disables). A connection can wedge in a state that is silent and
+  error-free at the same time — a half-open TCP connection (observed in
+  production on a 4G backhaul after a carrier-NAT state loss) delivers
+  nothing, errors never, and therefore never triggers the reconnect path;
+  the process looked healthy while the uplink stream was dead until a
+  manual service restart. The watchdog treats "nothing received AND no
+  connection errors, both for longer than `liveness_timeout`" as wedged
+  and escalates in two steps: a forced disconnect first (kicks the client
+  into its normal reconnect path), and if even that produces no sign of
+  life, a process exit so the supervisor restarts the service — the
+  remedy that always works, automated. During a genuine outage the
+  reconnect/backoff loop produces errors, which count as liveness: the
+  watchdog stays quiet and the 0.3.0 event queue keeps doing its job.
+
 ## [0.3.0] — 2026-08-06
 
 Resilience for lossy backhaul (e.g. 4G sites), field-validated on a live
